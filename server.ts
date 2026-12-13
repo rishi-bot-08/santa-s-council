@@ -1,9 +1,8 @@
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { CONFIG } from './server/config.ts';
-import './server/database.ts';
-import { apiRouter } from './server/routes/api.ts';
+import { SERVER_CONFIG } from './server/config.ts';
+import { councilRouter } from './server/routes/council.ts';
 
 async function startServer() {
   const app = express();
@@ -11,8 +10,8 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
-  if (CONFIG.allowedOrigin) {
-    const allowedOrigins = CONFIG.allowedOrigin
+  if (SERVER_CONFIG.allowedOrigin) {
+    const allowedOrigins = SERVER_CONFIG.allowedOrigin
       .split(',')
       .map((o) => o.trim().replace(/\/$/, ''))
       .filter(Boolean);
@@ -21,8 +20,8 @@ async function startServer() {
       if (origin && allowedOrigins.includes(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       }
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -32,7 +31,7 @@ async function startServer() {
     });
   }
 
-  app.use('/api', apiRouter);
+  app.use('/api', councilRouter);
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -48,8 +47,8 @@ async function startServer() {
     });
   }
 
-  app.listen(CONFIG.port, '0.0.0.0', () => {
-    console.log(`NEXUS AI Research Desk listening on http://0.0.0.0:${CONFIG.port}`);
+  app.listen(SERVER_CONFIG.port, '0.0.0.0', () => {
+    console.log(`Santa's Gift Council listening on http://0.0.0.0:${SERVER_CONFIG.port}`);
   });
 }
 

@@ -1,324 +1,474 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle } from 'lucide-react';
-import { NAV_ITEMS, TerminalSidebar, type NavSectionId } from './components/TerminalSidebar';
-import { TopWorkspaceBar } from './components/TopWorkspaceBar';
-import { AgentDebateView } from './pages/AgentDebateView';
-import { CompanyResearchView } from './pages/CompanyResearchView';
-import { ForecastCentreView } from './pages/ForecastCentreView';
-import { ManipulationDetectorView } from './pages/ManipulationDetectorView';
-import { OverviewView } from './pages/OverviewView';
-import { PaperPortfolioView } from './pages/PaperPortfolioView';
-import { SettingsView } from './pages/SettingsView';
-import { ShockSimulatorView } from './pages/ShockSimulatorView';
-import { SourceVerificationView } from './pages/SourceVerificationView';
-import { nexusApi, type HealthStatus } from './services/api';
-import type {
-  CompanyFundamentals,
-  HistoricalSeries,
-  ManipulationScanResult,
-  MarketQuote,
-  PaperPortfolioState,
-  ResearchSession,
-  ResearchSessionSummary,
-  ShockSimulationResult,
-  SourceDocument,
-} from './types/nexus';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AppStage,
+  BudgetTier,
+  CouncilResponseMeta,
+  DebateTurn,
+  ElfId,
+  GiftHistoryEntry,
+  GiftRecommendation,
+  RecipientProfile,
+  SantaDecisionResult,
+  formatInr,
+} from './types/council';
+import {
+  CouncilApiError,
+  deleteHistoryEntry,
+  loadDraftProfile,
+  loadGiftHistory,
+  requestElfDebate,
+  requestGiftRecommendations,
+  requestSantaDecision,
+  saveDraftProfile,
+  saveGiftToHistory,
+} from './services/councilApi';
+import { soundEngine } from './utils/soundEffects';
+import { SnowfallOverlay, StringLightsBar } from './components/AtmosphereLayer';
+import { Navbar } from './components/Navbar';
+import { JourneyStepper } from './components/JourneyStepper';
+import { LandingPage } from './components/LandingPage';
+import { GiftForm } from './components/GiftForm';
+import { GiftRecommendations } from './components/GiftRecommendations';
+import { ElfDebate } from './components/ElfDebate';
+import { SantaDecision } from './components/SantaDecision';
+import { LoadingAnimation } from './components/LoadingAnimation';
+import { GiftHistoryDrawer } from './components/GiftHistoryDrawer';
+import { ToastMessage, ToastNotifications } from './components/ToastNotifications';
+import { Footer } from './components/Footer';
+import { AlertTriangle, RefreshCw, Sparkles } from 'lucide-react';
 
-export default function App() {
-  const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+const EMPTY_PROFILE: RecipientProfile = {
+  name: '',
+  age: 25,
+  relationship: '',
+  interests: [],
+  customInterests: '',
+  personalities: [],
+  occasion: 'Christmas',
+  budgetTier: '1000-2000',
+  additionalNotes: '',
+};
 
-  const [activeSymbol, setActiveSymbol] = useState('RELIANCE.NS');
-  const [chartRange, setChartRange] = useState<'1mo' | '3mo' | '6mo' | '1y'>('3mo');
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(60);
+export function App() {
+  const [stage, setStage] = useState<AppStage>('landing');
+  const [profile, setProfile] = useState<RecipientProfile>(() => loadDraftProfile() ?? EMPTY_PROFILE);
+  const [gifts, setGifts] = useState<GiftRecommendation[]>([]);
+  const [debate, setDebate] = useState<DebateTurn[]>([]);
+  const [decision, setDecision] = useState<SantaDecisionResult | null>(null);
+  const [meta, setMeta] = useState<CouncilResponseMeta | null>(null);
 
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [indices, setIndices] = useState<MarketQuote[]>([]);
-  const [indicesLoading, setIndicesLoading] = useState(true);
+  const [loadingTask, setLoadingTask] = useState<'gifts' | 'debate' | 'decision' | null>(null);
+  const [errorState, setErrorState] = useState<{
+    message: string;
+    canUseDemo: boolean;
+    retryAction: 'gifts' | 'debate' | 'decision';
+  } | null>(null);
 
-  const [quote, setQuote] = useState<MarketQuote | null>(null);
-  const [history, setHistory] = useState<HistoricalSeries | null>(null);
-  const [fundamentals, setFundamentals] = useState<CompanyFundamentals | null>(null);
-  const [news, setNews] = useState<SourceDocument[]>([]);
-  const [marketLoading, setMarketLoading] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<GiftHistoryEntry[]>(() => loadGiftHistory());
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const [session, setSession] = useState<ResearchSession | null>(null);
-  const [recentSessions, setRecentSessions] = useState<ResearchSessionSummary[]>([]);
-  const [researchRunning, setResearchRunning] = useState(false);
+  const pushToast = useCallback((type: ToastMessage['type'], message: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
-  const [detectorHistory, setDetectorHistory] = useState<ManipulationScanResult[]>([]);
-  const [portfolio, setPortfolio] = useState<PaperPortfolioState | null>(null);
-  const [shockHistory, setShockHistory] = useState<ShockSimulationResult[]>([]);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  // Preserve recipient profile in localStorage whenever user edits
+  useEffect(() => {
+    saveDraftProfile(profile);
+  }, [profile]);
 
-  const loadMarketData = useCallback(
-    async (symbol: string, range: '1mo' | '3mo' | '6mo' | '1y', force = false) => {
-      setMarketLoading(true);
-      try {
-        const [idxRes, compRes, portRes] = await Promise.all([
-          nexusApi.getIndices(force),
-          nexusApi.getCompanySnapshot(symbol, range, force),
-          nexusApi.getPortfolio(force),
-        ]);
-        setIndices(idxRes.indices);
-        setQuote(compRes.quote);
-        setHistory(compRes.history);
-        setFundamentals(compRes.fundamentals);
-        setNews(compRes.news);
-        setPortfolio(portRes.portfolio);
-      } catch (err) {
-        setBannerError(
-          err instanceof Error ? err.message : 'Unable to reach market data backend.'
-        );
-      } finally {
-        setIndicesLoading(false);
-        setMarketLoading(false);
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    soundEngine.setEnabled(next);
+    if (next) {
+      soundEngine.playJingleClick();
+      pushToast('info', 'Workshop jingle bells turned on!');
+    }
+  };
+
+  const handleClickFeedback = useCallback(() => {
+    soundEngine.playJingleClick();
+  }, []);
+
+  const handleNavigate = (targetStage: AppStage, anchorId?: string) => {
+    setErrorState(null);
+    setStage(targetStage);
+    window.setTimeout(() => {
+      if (anchorId) {
+        const el = document.getElementById(anchorId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth' });
+          return;
+        }
       }
-    },
-    []
-  );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 40);
+  };
 
-  const loadPersistedRecords = useCallback(async (symbol: string) => {
+  const runGiftGeneration = async (targetProfile: RecipientProfile, forceDemo = false) => {
+    setErrorState(null);
+    setLoadingTask('gifts');
+    setStage('gifts');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
     try {
-      const [sessionsRes, detRes, shockRes] = await Promise.all([
-        nexusApi.listResearchSessions(),
-        nexusApi.getDetectorHistory(),
-        nexusApi.getShockHistory(symbol),
-      ]);
-      setRecentSessions(sessionsRes.sessions);
-      setDetectorHistory(detRes.scans);
-      setShockHistory(shockRes.simulations);
+      const res = await requestGiftRecommendations(targetProfile, forceDemo);
+      setGifts(res.gifts);
+      setDebate([]);
+      setDecision(null);
+      setMeta(res.meta);
+      soundEngine.playGiftReveal();
+      pushToast(
+        'success',
+        res.meta.mode === 'demo'
+          ? 'Three sample elf gift ideas are ready in Demo Mode!'
+          : 'Oliver, Bella, and Zippy have unveiled their gift ideas!'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to reach the workshop elves.';
+      setErrorState({
+        message: msg,
+        canUseDemo: err instanceof CouncilApiError ? err.canUseDemo : true,
+        retryAction: 'gifts',
+      });
+    } finally {
+      setLoadingTask(null);
+    }
+  };
 
-      // Load latest saved research session for activeSymbol if one exists in SQLite
-      try {
-        const latestRes = await nexusApi.getLatestResearchForSymbol(symbol);
-        setSession(latestRes.session);
-      } catch {
-        setSession(null);
+  const runDebateGeneration = async (forceDemo = false) => {
+    setErrorState(null);
+    setLoadingTask('debate');
+    setStage('debate');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    try {
+      const res = await requestElfDebate(profile, gifts, forceDemo);
+      setDebate(res.debate);
+      setMeta(res.meta);
+      pushToast('info', 'The Great Elf Debate has begun around the workshop table!');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'The elves got tongue-tied before the debate.';
+      setErrorState({
+        message: msg,
+        canUseDemo: err instanceof CouncilApiError ? err.canUseDemo : true,
+        retryAction: 'debate',
+      });
+    } finally {
+      setLoadingTask(null);
+    }
+  };
+
+  const runSantaDecision = async (forceDemo = false) => {
+    setErrorState(null);
+    setLoadingTask('decision');
+    setStage('decision');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    try {
+      const res = await requestSantaDecision(profile, gifts, debate, forceDemo);
+      setDecision(res.decision);
+      setMeta(res.meta);
+
+      const entry: GiftHistoryEntry = {
+        id: `${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        recipient: profile,
+        gifts,
+        debate,
+        decision: res.decision,
+        mode: res.meta.mode,
+      };
+      setHistory(saveGiftToHistory(entry));
+      pushToast('success', 'Santa has sealed his decision! Tap the gift box to unwrap it.');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Santa could not seal the final scroll.';
+      setErrorState({
+        message: msg,
+        canUseDemo: err instanceof CouncilApiError ? err.canUseDemo : true,
+        retryAction: 'decision',
+      });
+    } finally {
+      setLoadingTask(null);
+    }
+  };
+
+  const handleRegenerateGifts = (nextBudget?: BudgetTier) => {
+    const nextProfile = nextBudget ? { ...profile, budgetTier: nextBudget } : profile;
+    if (nextBudget) {
+      setProfile(nextProfile);
+    }
+    runGiftGeneration(nextProfile, meta?.mode === 'demo');
+  };
+
+  const handleShareResult = async () => {
+    if (!decision) return;
+    const summary = [
+      `🎅 Santa's Gift Council — Winning Gift for ${profile.name}`,
+      `🎁 Gift: ${decision.winningGiftName} (${formatInr(decision.estimatedPriceInr)})`,
+      `🧝 Winning Elf: ${decision.winningElf.toUpperCase()}`,
+      `✨ Why Santa Chose It: ${decision.whySantaChose}`,
+      `💌 "${decision.heartfeltMessage}"`,
+    ].join('\n');
+
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `Santa's Gift Pick for ${profile.name}`,
+          text: summary,
+        });
+        pushToast('success', 'Gift verdict shared!');
+        return;
       }
     } catch {
-      // Non-fatal if DB history empty
+      // User cancelled share sheet or not supported; fall through to clipboard
     }
-  }, []);
 
-  useEffect(() => {
-    nexusApi.getHealth().then(setHealth).catch(() => null);
-  }, []);
-
-  useEffect(() => {
-    loadMarketData(activeSymbol, chartRange, false);
-    loadPersistedRecords(activeSymbol);
-  }, [activeSymbol, chartRange, loadMarketData, loadPersistedRecords]);
-
-  // Automatic periodic refresh respecting selected interval
-  useEffect(() => {
-    if (!autoRefreshSec) return;
-    const id = setInterval(() => {
-      loadMarketData(activeSymbol, chartRange, false);
-    }, autoRefreshSec * 1000);
-    return () => clearInterval(id);
-  }, [autoRefreshSec, activeSymbol, chartRange, loadMarketData]);
-
-  const handleSelectSymbol = (sym: string) => {
-    setBannerError(null);
-    setActiveSymbol(sym);
-  };
-
-  const handleRunResearch = async () => {
-    setResearchRunning(true);
-    setBannerError(null);
     try {
-      const res = await nexusApi.runResearch(activeSymbol, chartRange, true);
-      setSession(res.session);
-      setQuote(res.session.quote);
-      setHistory(res.session.history);
-      setFundamentals(res.session.fundamentals);
-      setNews(res.session.sources);
-
-      const listRes = await nexusApi.listResearchSessions();
-      setRecentSessions(listRes.sessions);
-
-      if (activeSection === 'overview') {
-        setActiveSection('research');
-      }
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Research pipeline failed');
-    } finally {
-      setResearchRunning(false);
+      await navigator.clipboard.writeText(summary);
+      pushToast('success', 'Winning gift summary copied to clipboard!');
+    } catch {
+      pushToast('error', 'Could not copy automatically—please select and copy the card text.');
     }
   };
 
-  const handleLoadSession = async (id: string) => {
-    setBannerError(null);
-    try {
-      const res = await nexusApi.getResearchSession(id);
-      setActiveSymbol(res.session.symbol);
-      setSession(res.session);
-      setActiveSection('research');
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Failed to load stored session');
-    }
+  const handleStartAgain = () => {
+    setProfile(EMPTY_PROFILE);
+    setGifts([]);
+    setDebate([]);
+    setDecision(null);
+    setErrorState(null);
+    setMeta(null);
+    setStage('form');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    pushToast('info', 'Fresh parchment ready for your next gift recipient!');
   };
 
-  const activeNavTitle =
-    NAV_ITEMS.find((item) => item.id === activeSection)?.label || 'Overview';
+  const handleLoadHistoryEntry = (entry: GiftHistoryEntry) => {
+    setProfile(entry.recipient);
+    setGifts(entry.gifts);
+    setDebate(entry.debate);
+    setDecision(entry.decision);
+    setMeta({
+      mode: entry.mode,
+      providerLabel:
+        entry.mode === 'demo' ? 'Demo Mode (Saved Sample)' : 'Saved AI Council Result',
+    });
+    setHistoryOpen(false);
+    setErrorState(null);
+    setStage('decision');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    pushToast('info', `Loaded saved council for ${entry.recipient.name}.`);
+  };
+
+  const handleDeleteHistory = (id: string) => {
+    setHistory(deleteHistoryEntry(id));
+    pushToast('info', 'Removed entry from local gift history.');
+  };
+
+  const handleElfSpeakSound = useCallback((elfId: ElfId) => {
+    const idx = elfId === 'oliver' ? 0 : elfId === 'bella' ? 1 : 2;
+    soundEngine.playElfChime(idx);
+  }, []);
 
   return (
-    <div className="min-h-screen flex bg-[#070D1A] text-slate-100">
-      <TerminalSidebar
-        activeSection={activeSection}
-        onSelectSection={setActiveSection}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        activeSymbol={activeSymbol}
-        sessionReady={Boolean(session && session.symbol === activeSymbol)}
+    <div className="relative flex min-h-screen flex-col bg-[#101A17] text-[#FFFDF5]">
+      <SnowfallOverlay />
+
+      <Navbar
+        currentStage={stage}
+        historyCount={history.length}
+        onNavigate={handleNavigate}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onClickFeedback={handleClickFeedback}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <TopWorkspaceBar
-          activeSectionTitle={activeNavTitle}
-          activeSymbol={activeSymbol}
-          onSelectSymbol={handleSelectSymbol}
-          onRefreshMarket={() => loadMarketData(activeSymbol, chartRange, true)}
-          onRunResearch={handleRunResearch}
-          marketRefreshing={marketLoading}
-          researchRunning={researchRunning}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-        />
+      <StringLightsBar />
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-6">
-          {bannerError && (
-            <div
-              role="alert"
-              className="bg-rose-950/50 border border-rose-500/40 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-200"
-            >
-              <div className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>{bannerError}</span>
+      <JourneyStepper
+        currentStage={stage}
+        hasGifts={gifts.length === 3}
+        hasDebate={debate.length > 0}
+        hasDecision={Boolean(decision)}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
+        onJumpStage={(s) => {
+          handleClickFeedback();
+          setErrorState(null);
+          setStage(s);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      <main className="relative z-20 flex-1">
+        {loadingTask === 'gifts' && (
+          <div className="px-4 py-14">
+            <LoadingAnimation
+              title="Summoning Oliver, Bella & Zippy..."
+              messages={[
+                'Checking your budget ledger in Indian Rupees...',
+                'Bella is weaving personal memories into ribbon...',
+                'Zippy is adding festive chaos to the brainstorming table...',
+              ]}
+            />
+          </div>
+        )}
+
+        {loadingTask === 'debate' && (
+          <div className="px-4 py-14">
+            <LoadingAnimation
+              title="Setting Santa’s Oak Council Table..."
+              messages={[
+                'Lighting the brass candlesticks and pouring hot cocoa...',
+                'Oliver is sharpening his red pen for the debate...',
+                'Zippy just stole the talking bell!',
+              ]}
+            />
+          </div>
+        )}
+
+        {loadingTask === 'decision' && (
+          <div className="px-4 py-14">
+            <LoadingAnimation
+              title="Santa Is Weighing Every Argument..."
+              messages={[
+                'Reviewing practicality, warmth, and pure delight...',
+                'Double-checking every rupee against your budget...',
+                'Warming the golden wax seal for the winning scroll...',
+              ]}
+            />
+          </div>
+        )}
+
+        {!loadingTask && errorState && (
+          <div className="mx-auto my-14 max-w-xl px-4">
+            <div className="rounded-3xl border border-[#EF4444]/40 bg-[#3B0A0A]/80 p-8 text-center shadow-2xl">
+              <AlertTriangle className="mx-auto h-10 w-10 text-[#FFD700]" />
+              <h2 className="mt-4 font-['Fraunces'] text-2xl font-bold text-[#FFFDF5]">
+                Workshop Communication Hiccup
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-[#FFFDF5]/85">
+                {errorState.message}
+              </p>
+
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClickFeedback();
+                    if (errorState.retryAction === 'gifts') runGiftGeneration(profile, false);
+                    if (errorState.retryAction === 'debate') runDebateGeneration(false);
+                    if (errorState.retryAction === 'decision') runSantaDecision(false);
+                  }}
+                  className="btn-festive inline-flex items-center gap-2 rounded-xl bg-[#8B0000] px-5 py-3 text-sm font-bold text-[#FFFDF5] ring-1 ring-[#FFD700]/60 hover:bg-[#A61C1C]"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Retry Live AI</span>
+                </button>
+
+                {errorState.canUseDemo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClickFeedback();
+                      if (errorState.retryAction === 'gifts') runGiftGeneration(profile, true);
+                      if (errorState.retryAction === 'debate') runDebateGeneration(true);
+                      if (errorState.retryAction === 'decision') runSantaDecision(true);
+                    }}
+                    className="btn-festive inline-flex items-center gap-2 rounded-xl border border-[#FFD700]/50 bg-[#FFD700]/15 px-5 py-3 text-sm font-bold text-[#FFD700] hover:bg-[#FFD700]/25"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>Continue in Demo Mode</span>
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setBannerError(null)}
-                className="text-rose-300 hover:text-white underline shrink-0"
-              >
-                Dismiss
-              </button>
             </div>
-          )}
+          </div>
+        )}
 
-          {activeSection === 'overview' && (
-            <OverviewView
-              indices={indices}
-              indicesLoading={indicesLoading}
-              activeSymbol={activeSymbol}
-              quote={quote}
-              history={history}
-              fundamentals={fundamentals}
-              news={news}
-              marketLoading={marketLoading}
-              chartRange={chartRange}
-              onChangeRange={setChartRange}
-              onSelectSymbol={handleSelectSymbol}
-              session={session}
-              recentSessions={recentSessions}
-              onLoadSession={handleLoadSession}
-              onRunResearch={handleRunResearch}
-              researchRunning={researchRunning}
-              portfolio={portfolio}
-              onNavigate={setActiveSection}
-            />
-          )}
+        {!loadingTask && !errorState && stage === 'landing' && (
+          <LandingPage
+            onStartJourney={() => handleNavigate('form')}
+            onClickFeedback={handleClickFeedback}
+          />
+        )}
 
-          {activeSection === 'research' && (
-            <CompanyResearchView
-              activeSymbol={activeSymbol}
-              quote={quote}
-              history={history}
-              fundamentals={fundamentals}
-              news={news}
-              session={session}
-              researchRunning={researchRunning}
-              onRunResearch={handleRunResearch}
-            />
-          )}
+        {!loadingTask && !errorState && stage === 'form' && (
+          <GiftForm
+            value={profile}
+            onChange={setProfile}
+            onSubmit={(submitted) => runGiftGeneration(submitted, false)}
+            onClickFeedback={handleClickFeedback}
+          />
+        )}
 
-          {activeSection === 'debate' && (
-            <AgentDebateView
-              activeSymbol={activeSymbol}
-              session={session}
-              researchRunning={researchRunning}
-              onRunResearch={handleRunResearch}
-            />
-          )}
+        {!loadingTask && !errorState && stage === 'gifts' && gifts.length === 3 && (
+          <GiftRecommendations
+            profile={profile}
+            gifts={gifts}
+            meta={meta}
+            onStartDebate={() => runDebateGeneration(meta?.mode === 'demo')}
+            onRegenerate={handleRegenerateGifts}
+            onEditForm={() => handleNavigate('form')}
+            onClickFeedback={handleClickFeedback}
+          />
+        )}
 
-          {activeSection === 'forecast' && (
-            <ForecastCentreView
-              activeSymbol={activeSymbol}
-              session={session}
-              researchRunning={researchRunning}
-              onRunResearch={handleRunResearch}
-            />
-          )}
+        {!loadingTask && !errorState && stage === 'debate' && debate.length > 0 && (
+          <ElfDebate
+            profile={profile}
+            gifts={gifts}
+            debate={debate}
+            meta={meta}
+            onProceedToSanta={() => runSantaDecision(meta?.mode === 'demo')}
+            onElfSpeakSound={handleElfSpeakSound}
+            onClickFeedback={handleClickFeedback}
+          />
+        )}
 
-          {activeSection === 'sources' && (
-            <SourceVerificationView
-              activeSymbol={activeSymbol}
-              session={session}
-              researchRunning={researchRunning}
-              onRunResearch={handleRunResearch}
-            />
-          )}
+        {!loadingTask && !errorState && stage === 'decision' && decision && (
+          <SantaDecision
+            profile={profile}
+            decision={decision}
+            meta={meta}
+            onShareResult={handleShareResult}
+            onStartAgain={handleStartAgain}
+            onSantaFanfare={() => soundEngine.playSantaFanfare()}
+            onClickFeedback={handleClickFeedback}
+          />
+        )}
+      </main>
 
-          {activeSection === 'detector' && (
-            <ManipulationDetectorView
-              activeSymbol={activeSymbol}
-              history={detectorHistory}
-              onScanComplete={(scan) =>
-                setDetectorHistory((prev) => [scan, ...prev.slice(0, 14)])
-              }
-            />
-          )}
+      <Footer
+        onNavigate={handleNavigate}
+        onOpenHistory={() => setHistoryOpen(true)}
+      />
 
-          {activeSection === 'portfolio' && (
-            <PaperPortfolioView
-              activeSymbol={activeSymbol}
-              portfolio={portfolio}
-              onPortfolioChange={setPortfolio}
-            />
-          )}
+      <GiftHistoryDrawer
+        open={historyOpen}
+        entries={history}
+        onClose={() => setHistoryOpen(false)}
+        onSelectEntry={handleLoadHistoryEntry}
+        onDeleteEntry={handleDeleteHistory}
+        onClickFeedback={handleClickFeedback}
+      />
 
-          {activeSection === 'shock' && (
-            <ShockSimulatorView
-              activeSymbol={activeSymbol}
-              session={session}
-              researchRunning={researchRunning}
-              onRunResearch={handleRunResearch}
-              history={shockHistory}
-              onSimulationComplete={(sim) =>
-                setShockHistory((prev) => [sim, ...prev.slice(0, 14)])
-              }
-            />
-          )}
-
-          {activeSection === 'settings' && (
-            <SettingsView
-              health={health}
-              autoRefreshSec={autoRefreshSec}
-              onChangeAutoRefreshSec={setAutoRefreshSec}
-            />
-          )}
-        </main>
-
-        <footer className="border-t border-slate-800/80 px-4 lg:px-6 py-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            NEXUS AI · Autonomous Financial Research Desk for Indian Retail Investors
-          </span>
-          <span>
-            Market data via Yahoo Finance (NSE/BSE) &amp; Google News RSS · Simulated paper portfolio only · Not investment advice
-          </span>
-        </footer>
-      </div>
+      <ToastNotifications toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
+
+export default App;

@@ -1,6 +1,6 @@
 {
-  "name": "NEXUS AI — Autonomous Financial Research Desk",
-  "description": "Evidence-based multi-agent Indian equity research desk with live NSE/BSE market data, claim-level source verification, prompt-injection and manipulation detection, probabilistic forecasts, paper portfolio risk controls, and live market shock simulation.",
+  "name": "Santa's Gift Council",
+  "description": "Enter Santa's Magical Workshop: three distinct AI-powered elves propose personalized gifts, debate around a candlelit Christmas table, and Santa crowns the winning gift.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
